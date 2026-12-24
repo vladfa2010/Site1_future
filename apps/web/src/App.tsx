@@ -7,6 +7,7 @@ import TrendPage from './pages/TrendPage';
 import TrendIndexPage from './pages/TrendIndexPage';
 import StoryPage from './pages/StoryPage';
 import PipelinePage from './pages/PipelinePage';
+import AiFundPage from './pages/AiFund'
 import TypePage from './pages/TypePage';
 import AuthModalOpener from './pages/AuthModalOpener';
 import AboutPage from './pages/AboutPage';
@@ -40,6 +41,7 @@ export default function App() {
         <Route path="/trend/:slug" element={<TrendPage />} />
         <Route path="/syuzhet/:slug" element={<StoryPage />} />
         <Route path="/portfolio" element={<PipelinePage />} />
+        <Route path="/ai-fund" element={<AiFundPage />} />
         {/* подборка всех трендов — «Посмотреть в будущее» с главной (2026-11-17) */}
         <Route path="/trends" element={<TrendIndexPage />} />
         <Route path="/login" element={<AuthModalOpener mode="login" />} />

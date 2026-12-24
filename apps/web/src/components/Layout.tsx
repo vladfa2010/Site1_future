@@ -39,6 +39,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </Link>
           <Link to="/feed" className="text-zinc-400">Лента</Link>
           <Link to="/portfolio" className="text-zinc-400">Стартапы</Link>
+          <Link to="/ai-fund" className="text-zinc-400">ИИ-фонд</Link>
           <Link to="/pricing" className="text-zinc-400">Тарифы</Link>
           {user ? (
             /* круглый аватар → кабинет («Выйти» живёт там) */
