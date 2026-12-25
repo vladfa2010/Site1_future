@@ -241,8 +241,7 @@ export default function ContentMasterPage() {
   ];
   const [autoStage, setAutoStage] = useState<AutoStage | null>(null);
   const [autoTypeSel, setAutoTypeSel] = useState<string>('novost');
-  const [autoPaused, setAutoPaused] = useState<FactItem[] | null>(null);
-  const [autoExcluded, setAutoExcluded] = useState<string[]>([]); // спорные утверждения, запрещённые к упоминанию в статье
+  const [autoExcluded, setAutoExcluded] = useState<FactItem[]>([]); // спорные утверждения — исключены автоматически, показываем для сведения
   const [autoHelpOpen, setAutoHelpOpen] = useState(false); // «?» — пояснение к автомату
 
   // сессии (ТЗ-13)
@@ -747,13 +746,14 @@ export default function ContentMasterPage() {
     } catch { /* не определился — оставляем выбранный в меню тип */ }
   };
 
-  /** Ход «напиши статью» + связи + «заполнить всё» + создание черновика. */
-  const writeArticleAuto = async () => {
+  /** Ход «напиши статью» + связи + «заполнить всё» + создание черновика.
+   *  excludedClaims — спорные утверждения, передаются явно (state ещё не перерендерился). */
+  const writeArticleAuto = async (excludedClaims: string[]) => {
     setAutoStage('article');
     const typeLabel = TYPE_LABEL[autoTypeSel] ?? autoTypeSel;
-    // исключённые на паузе спорные утверждения — прямой запрет их упоминания
-    const exclusions = autoExcluded.length
-      ? `\n\nНЕПОДТВЕРЖДЁННЫЕ УТВЕРЖДЕНИЯ — исключи их из статьи полностью, не упоминай даже критически:\n${autoExcluded.map((c, i) => `${i + 1}) ${c}`).join('\n')}`
+    // исключённые спорные утверждения — прямой запрет их упоминания
+    const exclusions = excludedClaims.length
+      ? `\n\nНЕПОДТВЕРЖДЁННЫЕ УТВЕРЖДЕНИЯ — исключи их из статьи полностью, не упоминай даже критически:\n${excludedClaims.map((c, i) => `${i + 1}) ${c}`).join('\n')}`
       : '';
     const instr = `Напиши готовую статью для раздела «${typeLabel}» на основе исходного текста. Учти результаты проверки фактов из предыдущего шага: подтверждённое оставляй, спорное переписывай осторожно или опускай. Добавь контекст, почему это важно для инвесторов, и ссылки на источники.${exclusions}`;
     setMessages((m) => [...m, { role: 'user', instruction: instr }]);
@@ -826,7 +826,6 @@ export default function ContentMasterPage() {
     setError(null);
     setAiNotice(null);
     setCreated(null);
-    setAutoPaused(null);
     setAutoExcluded([]); // список исключений — свой для каждого прогона
     setStreamText('');
     setBusy(true);
@@ -840,29 +839,17 @@ export default function ContentMasterPage() {
         return;
       }
       await detectType(fc);
-      const disputed = (fc.report ?? []).filter((r) => r.status === 'disputed');
-      if (disputed.length > 0) {
-        // пауза по решению пользователя (спорные факты): продолжение — resumeAuto()
-        setAutoStage(null);
-        setAutoPaused(disputed);
+      const report = fc.report ?? [];
+      const disputed = report.filter((r) => r.status === 'disputed');
+      // все факты спорные — материал без достоверной основы, писать не о чем: полный стоп
+      if (report.length > 0 && disputed.length === report.length) {
+        setAutoExcluded(disputed);
+        setError(`Автомат остановлен: все проверяемые факты (${report.length}) оказались спорными — материал без достоверной основы. Исключённые утверждения показаны ниже.`);
         return;
       }
-      await writeArticleAuto();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Ошибка автомата');
-    } finally {
-      setBusy(false);
-      setStreamText('');
-      setAutoStage(null);
-    }
-  };
-
-  /** Продолжение автомата после паузы на спорных фактах. */
-  const resumeAuto = async () => {
-    setAutoPaused(null);
-    setBusy(true);
-    try {
-      await writeArticleAuto();
+      // часть спорных — исключаем автоматически и продолжаем без остановки
+      setAutoExcluded(disputed);
+      await writeArticleAuto(disputed.map((d) => d.claim));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка автомата');
     } finally {
@@ -1167,7 +1154,7 @@ export default function ContentMasterPage() {
             <p className="font-semibold text-zinc-100">⚡ Автомат — производство черновика из новости в один клик</p>
             <ol className="list-decimal space-y-1.5 pl-5">
               <li><strong className="text-zinc-200">Проверка фактов.</strong> Модель выделяет проверяемые утверждения (числа, даты, имена) и сверяет их с интернетом. Результат и источники видны в чате.</li>
-              <li><strong className="text-zinc-200">Пауза при спорных фактах.</strong> Если что-то не подтвердилось — процесс останавливается, спорные утверждения показываются списком. Вы решаете: продолжить или отменить. Там же можно поменять тип контента.</li>
+              <li><strong className="text-zinc-200">Спорные факты.</strong> Если фактчек не подтвердил какие-то утверждения — они автоматически исключаются из статьи (модель получает запрет на их упоминание), список исключённого показывается для сведения. Исключение: если спорны ВСЕ факты — автомат останавливается, материал без достоверной основы публиковать нельзя.</li>
               <li><strong className="text-zinc-200">Статья.</strong> Модель пишет текст с учётом проверки: подтверждённое остаётся, спорное переписывается осторожно или опускается. Добавляется контекст, почему это важно для инвесторов, и ссылки на источники.</li>
               <li><strong className="text-zinc-200">Заполнение полей.</strong> Автоматически: заголовок, лид, SEO-описание, тезис (для идей), промпт и генерация обложки, а также связи — компании, тренды и тикеры из справочников.</li>
               <li><strong className="text-zinc-200">Черновик.</strong> Создаётся статья со статусом «черновик» — открывается в редакторе, публикация только вручную.</li>
@@ -1210,7 +1197,7 @@ export default function ContentMasterPage() {
       </div>
 
       {/* Прогресс автомата / пауза на спорных фактах */}
-      {(autoStage || autoPaused) && (
+      {(autoStage || autoExcluded.length > 0) && (
         <div className="card space-y-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <span className="font-semibold text-[#beff00]">⚡ Автомат</span>
@@ -1221,52 +1208,22 @@ export default function ContentMasterPage() {
             ))}
             {busy && autoStage && <span className="text-xs text-zinc-500">идёт…</span>}
           </div>
-          {autoPaused && (
-            <div className="space-y-2">
-              <p className="text-sm text-amber-400">
-                Фактчек нашёл {autoPaused.length === 1 ? 'спорное утверждение' : 'спорные утверждения'} — автомат на паузе. Проверьте и решите, продолжать ли:
+          {autoExcluded.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs text-amber-400">
+                {busy
+                  ? 'Фактчек нашёл спорные утверждения — они исключены из статьи автоматически (модель получила запрет на их упоминание):'
+                  : 'Исключённые спорные утверждения (не попали в статью):'}
               </p>
               <ul className="space-y-1.5">
-                {autoPaused.map((c, i) => {
-                  const excluded = autoExcluded.includes(c.claim);
-                  return (
-                    <li key={i} className={`rounded px-3 py-2 text-sm ${excluded ? 'bg-zinc-900 text-zinc-600' : 'bg-red-500/10 text-zinc-300'}`}>
-                      <span className={`mr-2 rounded px-1.5 py-0.5 text-xs ${excluded ? 'bg-zinc-800 text-zinc-500' : 'bg-red-500/20 text-red-400'}`}>
-                        {excluded ? '⊘ исключено' : '✗ спорно'}
-                      </span>
-                      <span className={excluded ? 'line-through' : ''}>{c.claim}</span>
-                      {c.comment && <span className="ml-2 text-xs text-zinc-500">— {c.comment}</span>}
-                      <button
-                        type="button"
-                        onClick={() => setAutoExcluded((prev) => (excluded ? prev.filter((x) => x !== c.claim) : [...prev, c.claim]))}
-                        className={`ml-2 rounded-full border px-2 py-0.5 text-xs ${excluded ? 'border-zinc-700 text-zinc-500 hover:border-zinc-500 hover:text-zinc-300' : 'border-amber-500/50 text-amber-400 hover:bg-amber-500/10'}`}
-                        title={excluded ? 'Вернуть утверждение в материал' : 'Запретить модели упоминать это утверждение в статье'}
-                      >
-                        {excluded ? '↩ вернуть' : '✕ исключить из статьи'}
-                      </button>
-                    </li>
-                  );
-                })}
+                {autoExcluded.map((c, i) => (
+                  <li key={i} className="rounded bg-amber-500/10 px-3 py-2 text-sm text-zinc-300">
+                    <span className="mr-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-xs text-amber-400">⊘ исключено</span>
+                    {c.claim}
+                    {c.comment && <span className="ml-2 text-xs text-zinc-500">— {c.comment}</span>}
+                  </li>
+                ))}
               </ul>
-              {autoExcluded.length > 0 && (
-                <p className="text-xs text-amber-400">
-                  Исключено {autoExcluded.length === 1 ? 'утверждение' : 'утверждений'}: {autoExcluded.length} — модель не упомянет {autoExcluded.length === 1 ? 'его' : 'их'} в статье.
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-zinc-500">Тип контента (определён автоматически — можно изменить):</span>
-                <select
-                  className="input w-44"
-                  value={autoTypeSel}
-                  onChange={(e) => setAutoTypeSel(e.target.value)}
-                >
-                  {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                </select>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn" onClick={() => void resumeAuto()}>Продолжить — писать статью</button>
-                <button type="button" className="btn-secondary" onClick={() => setAutoPaused(null)}>Отменить автомат</button>
-              </div>
             </div>
           )}
         </div>
