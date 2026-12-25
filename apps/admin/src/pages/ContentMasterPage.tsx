@@ -724,8 +724,17 @@ export default function ContentMasterPage() {
     }
     setAutoStage('fields');
     await fillAll();
+    // стартовые счётчики-сидеры — рандом из редакционных диапазонов (как руками в полях, только сразу)
+    const counters = {
+      likes: 1 + Math.floor(Math.random() * 5),    // 1–5
+      shares: Math.floor(Math.random() * 6),       // 0–5
+      views: 15 + Math.floor(Math.random() * 61),  // 15–75
+    };
+    setLikesBaseOffset(String(counters.likes));
+    setSharesBaseOffset(String(counters.shares));
+    setViewsBaseOffset(String(counters.views));
     setAutoStage('draft');
-    await createDraft();
+    await createDraft(counters);
   };
 
   const runAuto = async () => {
@@ -783,11 +792,15 @@ export default function ContentMasterPage() {
     }
   };
 
-  const createDraft = async () => {
+  const createDraft = async (seedCounters?: { likes: number; shares: number; views: number }) => {
     if (!active || creating) return;
     // валидация с понятной ошибкой вместо молча-серой кнопки
     if (!type) { setError('Выберите тип контента — без него черновик не создать'); return; }
     if (!title.trim()) { setError('Заголовок пуст — задайте его вручную или сгенерируйте'); return; }
+    // счётчики: явные значения из автомата либо из полей формы (Number('') || 0 — пустое = 0)
+    const seedLikes = seedCounters?.likes ?? (Number(likesBaseOffset) || 0);
+    const seedShares = seedCounters?.shares ?? (Number(sharesBaseOffset) || 0);
+    const seedViews = seedCounters?.views ?? (Number(viewsBaseOffset) || 0);
     setCreating(true);
     setError(null);
     try {
@@ -833,13 +846,13 @@ export default function ContentMasterPage() {
         }),
       });
       // счётчики-докрутки: POST их не принимает (как и в редакторе), досылаем одним PATCH-ом
-      if (Number(viewsBaseOffset) > 0 || Number(likesBaseOffset) > 0 || Number(sharesBaseOffset) > 0 || bumpEnabled) {
+      if (seedViews > 0 || seedLikes > 0 || seedShares > 0 || bumpEnabled) {
         await api(`/articles/${created_res.article.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
-            viewsBaseOffset: Number(viewsBaseOffset) || 0,
-            likesBaseOffset: Number(likesBaseOffset) || 0,
-            sharesBaseOffset: Number(sharesBaseOffset) || 0,
+            viewsBaseOffset: seedViews,
+            likesBaseOffset: seedLikes,
+            sharesBaseOffset: seedShares,
             viewsAutoBump: bumpEnabled
               ? {
                   enabled: true,
