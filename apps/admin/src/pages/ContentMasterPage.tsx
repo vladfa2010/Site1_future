@@ -221,6 +221,7 @@ export default function ContentMasterPage() {
   const [autoStage, setAutoStage] = useState<AutoStage | null>(null);
   const [autoTypeSel, setAutoTypeSel] = useState<string>('novost');
   const [autoPaused, setAutoPaused] = useState<FactItem[] | null>(null);
+  const [autoExcluded, setAutoExcluded] = useState<string[]>([]); // спорные утверждения, запрещённые к упоминанию в статье
   const [autoHelpOpen, setAutoHelpOpen] = useState(false); // «?» — пояснение к автомату
 
   // сессии (ТЗ-13)
@@ -705,7 +706,11 @@ export default function ContentMasterPage() {
   const writeArticleAuto = async () => {
     setAutoStage('article');
     const typeLabel = TYPE_LABEL[autoTypeSel] ?? autoTypeSel;
-    const instr = `Напиши готовую статью для раздела «${typeLabel}» на основе исходного текста. Учти результаты проверки фактов из предыдущего шага: подтверждённое оставляй, спорное переписывай осторожно или опускай. Добавь контекст, почему это важно для инвесторов, и ссылки на источники.`;
+    // исключённые на паузе спорные утверждения — прямой запрет их упоминания
+    const exclusions = autoExcluded.length
+      ? `\n\nНЕПОДТВЕРЖДЁННЫЕ УТВЕРЖДЕНИЯ — исключи их из статьи полностью, не упоминай даже критически:\n${autoExcluded.map((c, i) => `${i + 1}) ${c}`).join('\n')}`
+      : '';
+    const instr = `Напиши готовую статью для раздела «${typeLabel}» на основе исходного текста. Учти результаты проверки фактов из предыдущего шага: подтверждённое оставляй, спорное переписывай осторожно или опускай. Добавь контекст, почему это важно для инвесторов, и ссылки на источники.${exclusions}`;
     setMessages((m) => [...m, { role: 'user', instruction: instr }]);
     const res = await runTurn(instr, 'rewrite', true);
     applyResult(res);
@@ -733,6 +738,7 @@ export default function ContentMasterPage() {
     setAiNotice(null);
     setCreated(null);
     setAutoPaused(null);
+    setAutoExcluded([]); // список исключений — свой для каждого прогона
     setStreamText('');
     setBusy(true);
     setAutoStage('factcheck');
@@ -1114,14 +1120,32 @@ export default function ContentMasterPage() {
                 Фактчек нашёл {autoPaused.length === 1 ? 'спорное утверждение' : 'спорные утверждения'} — автомат на паузе. Проверьте и решите, продолжать ли:
               </p>
               <ul className="space-y-1.5">
-                {autoPaused.map((c, i) => (
-                  <li key={i} className="rounded bg-red-500/10 px-3 py-2 text-sm text-zinc-300">
-                    <span className="mr-2 rounded bg-red-500/20 px-1.5 py-0.5 text-xs text-red-400">✗ спорно</span>
-                    {c.claim}
-                    {c.comment && <span className="ml-2 text-xs text-zinc-500">— {c.comment}</span>}
-                  </li>
-                ))}
+                {autoPaused.map((c, i) => {
+                  const excluded = autoExcluded.includes(c.claim);
+                  return (
+                    <li key={i} className={`rounded px-3 py-2 text-sm ${excluded ? 'bg-zinc-900 text-zinc-600' : 'bg-red-500/10 text-zinc-300'}`}>
+                      <span className={`mr-2 rounded px-1.5 py-0.5 text-xs ${excluded ? 'bg-zinc-800 text-zinc-500' : 'bg-red-500/20 text-red-400'}`}>
+                        {excluded ? '⊘ исключено' : '✗ спорно'}
+                      </span>
+                      <span className={excluded ? 'line-through' : ''}>{c.claim}</span>
+                      {c.comment && <span className="ml-2 text-xs text-zinc-500">— {c.comment}</span>}
+                      <button
+                        type="button"
+                        onClick={() => setAutoExcluded((prev) => (excluded ? prev.filter((x) => x !== c.claim) : [...prev, c.claim]))}
+                        className={`ml-2 rounded-full border px-2 py-0.5 text-xs ${excluded ? 'border-zinc-700 text-zinc-500 hover:border-zinc-500 hover:text-zinc-300' : 'border-amber-500/50 text-amber-400 hover:bg-amber-500/10'}`}
+                        title={excluded ? 'Вернуть утверждение в материал' : 'Запретить модели упоминать это утверждение в статье'}
+                      >
+                        {excluded ? '↩ вернуть' : '✕ исключить из статьи'}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
+              {autoExcluded.length > 0 && (
+                <p className="text-xs text-amber-400">
+                  Исключено {autoExcluded.length === 1 ? 'утверждение' : 'утверждений'}: {autoExcluded.length} — модель не упомянет {autoExcluded.length === 1 ? 'его' : 'их'} в статье.
+                </p>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-zinc-500">Тип контента (определён автоматически — можно изменить):</span>
                 <select
