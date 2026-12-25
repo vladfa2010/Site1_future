@@ -137,18 +137,21 @@ async function streamRewrite(
   return { ...meta, ...done } as unknown as RewriteResult;
 }
 
-/** Тег-инпут с автодополнением: ввод → дроплист → Enter добавляет. */
-function TagInput({ label, value, onChange, fetchOptions, placeholder }: {
+/** Тег-инпут с автодополнением: ввод → дроплист → Enter добавляет.
+ *  onCreate: если передан — в дроплисте строка «+ создать «X»», Enter на пустом списке тоже создаёт. */
+function TagInput({ label, value, onChange, fetchOptions, placeholder, onCreate }: {
   label: string;
   value: Opt[];
   onChange: (o: Opt[]) => void;
   fetchOptions: (q: string) => Promise<Opt[]>;
   placeholder: string;
+  onCreate?: (name: string) => Promise<Opt | null>;
 }) {
   const [q, setQ] = useState('');
   const [opts, setOpts] = useState<Opt[]>([]);
   const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [creating, setCreating] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastQ = useRef<string | null>(null);
 
@@ -163,7 +166,8 @@ function TagInput({ label, value, onChange, fetchOptions, placeholder }: {
       fetchOptions(q.trim())
         .then((list) => {
           setOpts(list.slice(0, 8));
-          setOpen(list.length > 0);
+          // список пуст — но если есть onCreate, дроплист всё равно показываем (строка создания)
+          setOpen(list.length > 0 || Boolean(onCreate && q.trim()));
         })
         .catch(() => { setOpts([]); setOpen(false); });
     }, 200);
@@ -175,6 +179,20 @@ function TagInput({ label, value, onChange, fetchOptions, placeholder }: {
     setQ('');
     lastQ.current = ''; // сброс текста ≠ изменение запроса — список не пересобираем
     setOpen(false);
+  };
+
+  // создание доступно, когда введён текст и нет ТОЧНОГО совпадения в дроплисте
+  const exactHit = opts.some((o) => o.label.toLowerCase() === q.trim().toLowerCase());
+  const canCreate = Boolean(onCreate && q.trim() && !creating && !exactHit);
+  const create = async () => {
+    if (!canCreate || !onCreate) return;
+    setCreating(true);
+    try {
+      const opt = await onCreate(q.trim());
+      if (opt) add(opt);
+    } finally {
+      setCreating(false);
+    }
   };
 
   const visibleOpts = opts.filter((o) => !value.some((v) => v.id === o.id));
@@ -199,13 +217,21 @@ function TagInput({ label, value, onChange, fetchOptions, placeholder }: {
             if (e.key === 'Enter') {
               e.preventDefault();
               if (opts[0]) add(opts[0]);
+              else if (canCreate) void create();
             }
           }}
           placeholder={placeholder}
         />
       </div>
-      {open && visibleOpts.length > 0 && (
+      {open && (visibleOpts.length > 0 || canCreate) && (
         <ul className="absolute z-10 mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 py-1 shadow-lg">
+          {canCreate && (
+            <li>
+              <button type="button" onMouseDown={(e) => { e.preventDefault(); void create(); }} className="w-full px-3 py-1.5 text-left text-sm text-[#beff00] hover:bg-zinc-800">
+                {creating ? 'Создаём…' : `+ создать «${q.trim()}»`}
+              </button>
+            </li>
+          )}
           {visibleOpts.map((o) => (
             <li key={o.id}>
               <button type="button" onMouseDown={(e) => { e.preventDefault(); add(o); }} className="w-full px-3 py-1.5 text-left text-sm hover:bg-zinc-800">
@@ -372,7 +398,14 @@ export default function ContentMasterPage() {
     }
   };
 
-  const createUnknownCompany = async (name: string) => {
+  /** Человекочитаемое сообщение ошибки API (тело ответа важнее технического «API 409: …»). */
+  const errMsg = (e: unknown, fallback: string): string =>
+    e instanceof ApiError && (e.body as { error?: string } | null)?.error
+      ? String((e.body as { error?: string }).error)
+      : e instanceof Error ? e.message : fallback;
+
+  /** Создание компании из инпута связей или чипсы unknown. Ошибки (409 «slug уже есть» и пр.) — на экран. */
+  const createUnknownCompany = async (name: string): Promise<Opt | null> => {
     try {
       const res = await api<{ company: { id: number; name: string } }>('/companies', {
         method: 'POST',
@@ -381,7 +414,25 @@ export default function ContentMasterPage() {
       const opt: Opt = { id: res.company.id, label: res.company.name };
       setCompanies((prev) => (prev.some((c) => c.id === opt.id) ? prev : [...prev, opt]));
       setSuggested((prev) => prev ? { ...prev, unknown: prev.unknown.filter((u) => u !== name) } : prev);
-    } catch { /* компания с таким именем может уже существовать — подскажет ошибка при следующем извлечении */ }
+      return opt;
+    } catch (e) {
+      setError(errMsg(e, 'Не удалось создать компанию'));
+      return null;
+    }
+  };
+
+  /** Создание тренда прямо из инпута связей. */
+  const createTrendOpt = async (name: string): Promise<Opt | null> => {
+    try {
+      const res = await api<{ trend: { id: number; name: string } }>('/trends', {
+        method: 'POST',
+        body: JSON.stringify({ name, slug: slugify(name) || `t${Date.now()}`, status: 'active' }),
+      });
+      return { id: res.trend.id, label: res.trend.name };
+    } catch (e) {
+      setError(errMsg(e, 'Не удалось создать тренд'));
+      return null;
+    }
   };
 
   // ---------- ИИ-дозаполнение полей черновика (те же промпты, что в редакторе статьи) ----------
@@ -1564,10 +1615,10 @@ export default function ContentMasterPage() {
                   )}
                 </div>
               )}
-              <TagInput label="Тренды" value={trends} onChange={setTrends} fetchOptions={fetchTrends} placeholder="начните вводить тренд…" />
+              <TagInput label="Тренды" value={trends} onChange={setTrends} fetchOptions={fetchTrends} placeholder="начните вводить тренд…" onCreate={(name) => createTrendOpt(name)} />
             </div>
             <div className="sm:col-span-2">
-              <TagInput label="Компании" value={companies} onChange={setCompanies} fetchOptions={fetchCompanies} placeholder="начните вводить компанию…" />
+              <TagInput label="Компании" value={companies} onChange={setCompanies} fetchOptions={fetchCompanies} placeholder="начните вводить компанию…" onCreate={(name) => createUnknownCompany(name)} />
             </div>
             <div className="sm:col-span-2">
               <TagInput label="Тикеры" value={tickers} onChange={setTickers} fetchOptions={fetchTickers} placeholder="начните вводить тикер…" />

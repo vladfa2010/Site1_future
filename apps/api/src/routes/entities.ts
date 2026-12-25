@@ -30,11 +30,27 @@ export const entitiesRouter = Router();
 
 const slugSchema = z.string().regex(/^[a-z0-9-]+$/, 'slug: латиница, цифры, дефис');
 
+/** Транслитерация кириллицы → латиница для поиска по slug (зеркало slugify админки):
+ *  запрос «тесла» должен находить компанию «Tesla» со slug «tesla». */
+const RU_TO_LAT: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y',
+  к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+  х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+};
+function translit(q: string): string {
+  return q.toLowerCase().split('').map((ch) => RU_TO_LAT[ch] ?? ch).join('');
+}
+
 // ---------- Компании ----------
 
 entitiesRouter.get('/companies', async (req, res) => {
-  const q = req.query.q as string | undefined;
-  const conditions: SQL[] = q ? [ilike(companies.name, `%${q}%`)] : [];
+  const q = (req.query.q as string | undefined)?.trim();
+  const conditions: SQL[] = [];
+  if (q) {
+    // имя кириллицей/латиницей ИЛИ slug по транслиту («тесла» → «tesla»)
+    const tr = translit(q);
+    conditions.push(or(ilike(companies.name, `%${q}%`), ilike(companies.slug, `%${tr}%`))!);
+  }
   const rows = await db
     .select()
     .from(companies)
@@ -278,7 +294,11 @@ entitiesRouter.get('/tickers', async (req, res) => {
     .leftJoin(companies, eq(tickers.companyId, companies.id))
     .where(
       q
-        ? or(ilike(tickers.symbol, `%${q.toUpperCase()}%`), ilike(tickers.slug, `%${q.toLowerCase()}%`))
+        ? or(
+            ilike(tickers.symbol, `%${q.toUpperCase()}%`),
+            ilike(tickers.symbol, `%${translit(q).toUpperCase()}%`),
+            ilike(tickers.slug, `%${translit(q).toLowerCase()}%`),
+          )
         : undefined,
     )
     .orderBy(tickers.symbol)
@@ -389,7 +409,11 @@ entitiesRouter.get('/trends', async (req, res) => {
     .select({ trend: trends, coverUrl: media.filePath })
     .from(trends)
     .leftJoin(media, eq(trends.coverMediaId, media.id))
-    .where(q ? ilike(trends.name, `%${q.slice(0, 60)}%`) : undefined)
+    .where(
+      q
+        ? or(ilike(trends.name, `%${q.slice(0, 60)}%`), ilike(trends.slug, `%${translit(q).slice(0, 60)}%`))
+        : undefined,
+    )
     .orderBy(trends.name)
     .limit(q ? 20 : 100);
   res.json({ trends: rows.map(({ trend, coverUrl }) => ({ ...trend, coverUrl })) });

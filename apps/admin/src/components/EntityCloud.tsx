@@ -53,12 +53,21 @@ export default function EntityCloud({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const q = query.trim().toLowerCase();
+  const tq = slugifyRu(q); // транслит запроса: «тесла» → «tesla»
+  // подстрока в оригинале ИЛИ транслит запроса входит в транслит подписи —
+  // «тесла» находит «Tesla», «Tesla» находит «Тесла»
   const matches = q
-    ? options.filter((o) => optionLabel(o).toLowerCase().includes(q)).slice(0, 8)
+    ? options.filter((o) => {
+        const label = optionLabel(o).toLowerCase();
+        return label.includes(q) || (tq.length > 0 && slugifyRu(label).includes(tq));
+      }).slice(0, 8)
     : [];
   // уже привязанные показываем в конце списка подсказок пометкой, но не исключаем —
   // пользователь может хотеть перейти к ним; клик по привязанному снимет привязку (как чип)
-  const exactExists = q && options.some((o) => optionLabel(o).toLowerCase() === q);
+  const exactExists = q && options.some((o) => {
+    const label = optionLabel(o).toLowerCase();
+    return label === q || slugifyRu(label) === tq;
+  });
 
   useEffect(() => {
     const onDoc = (e: MouseEvent) => {

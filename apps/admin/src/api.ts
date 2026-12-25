@@ -1,6 +1,6 @@
 /** Аутентифицированный клиент API админки (JWT из localStorage). */
 export class ApiError extends Error {
-  constructor(public status: number, body: unknown) {
+  constructor(public status: number, public body: unknown) {
     super(`API ${status}: ${JSON.stringify(body)}`);
   }
 }
