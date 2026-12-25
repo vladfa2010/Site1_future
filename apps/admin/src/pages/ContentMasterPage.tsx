@@ -43,6 +43,27 @@ interface StoredMessage { id: number; role: string; instruction: string; resultJ
 
 interface Opt { id: number; label: string }
 
+/** Контекст генерации полей: в автомате — свежие значения из результата рерайта
+ *  (state ещё не перерендерился, читать его из замыкания нельзя), в ручном режиме — undefined. */
+interface FillCtx { plain: string; title: string; type: string; excerpt: string; thesis: string; metaDescription: string }
+interface FillTexts { title: string | null; excerpt: string | null; meta: string | null; thesis: string | null }
+
+/** Явные значения для createDraft (автомат); undefined-поля читаются из state формы. */
+interface DraftOverrides {
+  type?: string;
+  title?: string;
+  contentHtml?: string;
+  excerpt?: string;
+  thesis?: string;
+  metaDescription?: string;
+  sourceUrl?: string;
+  coverMediaId?: number | null;
+  trendIds?: number[];
+  companyIds?: number[];
+  tickerIds?: number[];
+  counters?: { likes: number; shares: number; views: number };
+}
+
 const TYPES = [
   { value: 'novost', label: 'Новость' },
   { value: 'sobytie', label: 'Событие' },
@@ -382,19 +403,25 @@ export default function ContentMasterPage() {
     return plain;
   };
 
-  const genText = async (kind: 'title' | 'excerpt' | 'meta' | 'thesis', autoTitle = false): Promise<boolean> => {
-    const plain = requireText();
-    if (!plain) return false;
+  const genText = async (kind: 'title' | 'excerpt' | 'meta' | 'thesis', autoTitle = false, ctx?: FillCtx): Promise<string | null> => {
+    const plain = ctx?.plain ?? requireText();
+    if (!plain) return null;
+    // в автомате поля берём из ctx (свежие), иначе из state формы
+    const cTitle = ctx?.title ?? title;
+    const cThesis = ctx?.thesis ?? thesis;
+    const cExcerpt = ctx?.excerpt ?? excerpt;
+    const cType = ctx?.type ?? type;
+    const cMeta = ctx?.metaDescription ?? metaDescription;
     setAiBusy(kind);
     setAiNotice(null);
     setError(null);
     try {
       const common = [
-        `ЗАГОЛОВОК: ${title}`,
-        thesis ? `ТЕЗИС: ${thesis}` : '',
-        excerpt ? `ЛИД: ${excerpt}` : '',
+        `ЗАГОЛОВОК: ${cTitle}`,
+        cThesis ? `ТЕЗИС: ${cThesis}` : '',
+        cExcerpt ? `ЛИД: ${cExcerpt}` : '',
         entityNames() ? `УПОМИНАЮТСЯ: ${entityNames()}` : '',
-        `ТИП МАТЕРИАЛА: ${TYPE_LABEL[type] ?? type ?? 'новость'}`,
+        `ТИП МАТЕРИАЛА: ${TYPE_LABEL[cType] ?? cType ?? 'новость'}`,
       ].filter(Boolean).join('\n');
       let prompt: string;
       let maxChars: number;
@@ -418,7 +445,7 @@ export default function ContentMasterPage() {
         prompt = [
           'Прочитай статью и сгенерируй meta description.',
           common,
-          metaDescription ? `ТЕКУЩИЙ META DESCRIPTION (можно улучшить): ${metaDescription}` : '',
+          cMeta ? `ТЕКУЩИЙ META DESCRIPTION (можно улучшить): ${cMeta}` : '',
           'ТРЕБОВАНИЯ: 200±10% знаков, ключевые слова из текста естественно, без кликбейта, одно предложение или два коротких, на русском.',
           `ТЕКСТ: ${plain.slice(0, 6000)}`,
         ].join('\n');
@@ -436,6 +463,7 @@ export default function ContentMasterPage() {
         method: 'POST',
         body: JSON.stringify({ prompt, maxChars, ...(kind === 'meta' ? { persona: 'seo' } : {}) }),
       });
+      if (res.mock) setAiNotice('mock — без ключа LLM, собрано из текста');
       if (kind === 'title') {
         const variants = res.text
           .split(/\n/)
@@ -448,47 +476,53 @@ export default function ContentMasterPage() {
         } else {
           setTitleVariants(variants.length > 0 ? variants : [res.text.trim()]);
         }
+        return variants[0] ?? res.text.trim();
       } else if (kind === 'excerpt') {
-        setExcerpt(res.text.trim());
+        const t = res.text.trim();
+        setExcerpt(t);
+        return t;
       } else if (kind === 'meta') {
-        setMetaDescription(res.text.trim().slice(0, 300));
+        const t = res.text.trim().slice(0, 300);
+        setMetaDescription(t);
+        return t;
       } else {
-        setThesis(res.text.trim());
+        const t = res.text.trim();
+        setThesis(t);
+        return t;
       }
-      if (res.mock) setAiNotice('mock — без ключа LLM, собрано из текста');
-      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка генерации');
-      return false;
+      return null;
     } finally {
       setAiBusy(null);
     }
   };
 
-  /** Этап 1 обложки: LLM пишет фотореалистичный промпт (редакторируемый). */
-  const genCoverPrompt = async (): Promise<boolean> => {
-    const plain = requireText();
-    if (!plain) return false;
+  /** Этап 1 обложки: LLM пишет фотореалистичный промпт (редакторируемый). Возвращает промпт. */
+  const genCoverPrompt = async (ctx?: FillCtx): Promise<string | null> => {
+    const plain = ctx?.plain ?? requireText();
+    if (!plain) return null;
     setAiBusy('prompt');
     setAiNotice(null);
     try {
       const prompt = [
-        `ЗАГОЛОВОК: ${title}`,
-        excerpt ? `ЛИД: ${excerpt}` : '',
-        thesis ? `ТЕЗИС: ${thesis}` : '',
-        `ТИП: ${TYPE_LABEL[type] ?? type ?? 'новость'}`,
+        `ЗАГОЛОВОК: ${ctx?.title ?? title}`,
+        (ctx?.excerpt ?? excerpt) ? `ЛИД: ${ctx?.excerpt ?? excerpt}` : '',
+        (ctx?.thesis ?? thesis) ? `ТЕЗИС: ${ctx?.thesis ?? thesis}` : '',
+        `ТИП: ${TYPE_LABEL[ctx?.type ?? type] ?? (ctx?.type ?? type) ?? 'новость'}`,
         `ТЕКСТ: ${plain.slice(0, 4000)}`,
       ].filter(Boolean).join('\n');
       const res = await api<{ text: string; mock: boolean }>('/media/generate-text', {
         method: 'POST',
         body: JSON.stringify({ prompt, maxChars: 700, persona: 'visual' }),
       });
-      setGenPrompt(res.text.trim());
+      const t = res.text.trim();
+      setGenPrompt(t);
       if (res.mock) setAiNotice('mock — промпт собран из текста, его можно править и копировать');
-      return true;
+      return t;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка генерации промпта');
-      return false;
+      return null;
     } finally {
       setAiBusy(null);
     }
@@ -516,44 +550,55 @@ export default function ContentMasterPage() {
     }
   };
 
-  /** Этап 2 обложки: рисуем по промпту через Kimi (media без статьи, coverMediaId в POST черновика). */
-  const genCover = async (): Promise<boolean> => {
-    if (genPrompt.trim().length < 10) {
+  /** Этап 2 обложки: рисуем по промпту через Kimi (media без статьи, coverMediaId в POST черновика).
+   *  Возвращает id созданного медиа. promptText — явный промпт (автомат), иначе читаем поле формы. */
+  const genCover = async (promptText?: string): Promise<number | null> => {
+    const p = (promptText ?? genPrompt).trim();
+    if (p.length < 10) {
       setError('Сначала получите промпт («✨ Промпт из текста») — его можно подправить');
-      return false;
+      return null;
     }
     setAiBusy('cover');
     setAiNotice(null);
     try {
       const res = await api<{ url: string; mock: boolean; media: { id: number } }>('/media/generate', {
         method: 'POST',
-        body: JSON.stringify({ prompt: genPrompt.trim() }),
+        body: JSON.stringify({ prompt: p }),
       });
       setCoverMediaId(res.media.id);
       setCoverPreview(`${window.location.origin}${res.url}`);
       setCoverMock(res.mock);
-      return true;
+      return res.media.id;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка генерации обложки');
-      return false;
+      return null;
     } finally {
       setAiBusy(null);
     }
   };
 
-  /** «Заполнить всё»: последовательно гоняет все генерации одним махом. */
-  const fillAll = async () => {
-    if (aiBusy) return;
+  /** «Заполнить всё»: гоняет все генерации одним махом. Возвращает id обложки и сгенерированные тексты —
+   *  в автомате они идут в createDraft напрямую (state ещё не обновился). */
+  const fillAll = async (ctx?: FillCtx) => {
+    const empty: FillTexts = { title: null, excerpt: null, meta: null, thesis: null };
+    if (aiBusy) return { ok: false, coverMediaId: null, texts: empty };
     setAiNotice(null);
-    const steps: Promise<boolean>[] = [
-      // у тренда лида нет — после заголовка сразу SEO
-      genText('title', true).then((ok) => (ok && type !== 'trend' ? genText('excerpt') : ok)),
-      genText('meta'),
-    ];
-    if (type === 'ideya') steps.push(genText('thesis'));
-    steps.push(genCoverPrompt().then((ok) => (ok ? genCover() : false)));
-    const results = await Promise.all(steps);
-    setAiNotice(results.every(Boolean) ? 'Всё заполнено ✓' : 'Часть полей не заполнена — смотрите ошибки выше');
+    const t = ctx?.type ?? type;
+    // независимые генерации — параллельно; лид зависит от заголовка, обложка — от промпта
+    const [titleText, metaText, promptText] = await Promise.all([
+      genText('title', true, ctx),
+      genText('meta', false, ctx),
+      genCoverPrompt(ctx),
+    ]);
+    const excerptText = t !== 'trend' && (titleText || ctx?.title) ? await genText('excerpt', false, ctx) : null;
+    const thesisText = t === 'ideya' ? await genText('thesis', false, ctx) : null;
+    const coverId = promptText ? await genCover(promptText) : null;
+    const ok = Boolean(titleText) && Boolean(metaText)
+      && (t === 'trend' || Boolean(excerptText))
+      && (t !== 'ideya' || Boolean(thesisText))
+      && Boolean(promptText) && Boolean(coverId);
+    setAiNotice(ok ? 'Всё заполнено ✓' : 'Часть полей не заполнена — смотрите ошибки выше');
+    return { ok, coverMediaId: coverId, texts: { title: titleText, excerpt: excerptText, meta: metaText, thesis: thesisText } };
   };
 
   const loadSession = async (id: number) => {
@@ -715,19 +760,31 @@ export default function ContentMasterPage() {
     const res = await runTurn(instr, 'rewrite', true);
     applyResult(res);
     setType(autoTypeSel);
-    // связи из каталога принимаем автоматически (теги ставятся сразу); unknown-компании не создаём — только по клику в чипсе
+    // связи из каталога (теги ставятся сразу); unknown-компании не создаём — только по клику в чипсе
     const links = await extractEntities(res.html ?? source);
-    if (links) {
-      setTrends(links.trends);
-      setCompanies(links.companies);
-      setTickers(links.tickers);
-    }
     setAutoStage('fields');
-    await fillAll();
-    // подстраховка обязательных полей: если AI-генерация сорвалась, meta не уходит пустым —
-    // берём лид рерайта, иначе первые 200 знаков текста (для тренда лид пуст → из тела)
-    const metaFallback = (res.excerpt ?? '').trim().slice(0, 200) || stripHtml(res.html ?? '').trim().slice(0, 200);
-    setMetaDescription((prev) => prev.trim() || metaFallback);
+    // контекст генерации — СВЕЖИЙ, из результата рерайта: state компонента ещё не перерендерился,
+    // читать его из замыкания нельзя (иначе генерация видит пустой текст — баг «заполните текст статьи»)
+    const ctx: FillCtx = {
+      plain: stripHtml(res.html ?? '').trim(),
+      title: res.title ?? '',
+      type: autoTypeSel,
+      excerpt: res.excerpt ?? '',
+      thesis: '',
+      metaDescription: '',
+    };
+    const filled = await fillAll(ctx);
+    // подстраховка обязательных полей: если AI-генерация сорвалась — из лида/текста рерайта
+    const finalTitle = filled.texts.title?.trim() || ctx.title;
+    const finalExcerpt = filled.texts.excerpt?.trim() || ctx.excerpt;
+    const finalMeta = filled.texts.meta?.trim() || finalExcerpt.slice(0, 200) || ctx.plain.slice(0, 200);
+    const finalThesis = filled.texts.thesis?.trim() || '';
+    // в поля панели — только для отображения; реальный запрос идёт явными значениями ниже
+    setTitle(finalTitle);
+    setExcerpt(finalExcerpt);
+    setMetaDescription(finalMeta);
+    setThesis(finalThesis);
+    setContentHtml(res.html ?? '');
     // стартовые счётчики-сидеры — рандом из редакционных диапазонов (как руками в полях, только сразу)
     const counters = {
       likes: 1 + Math.floor(Math.random() * 5),    // 1–5
@@ -738,7 +795,20 @@ export default function ContentMasterPage() {
     setSharesBaseOffset(String(counters.shares));
     setViewsBaseOffset(String(counters.views));
     setAutoStage('draft');
-    await createDraft(counters);
+    await createDraft({
+      type: autoTypeSel,
+      title: finalTitle,
+      contentHtml: res.html ?? '',
+      excerpt: finalExcerpt,
+      thesis: finalThesis,
+      metaDescription: finalMeta,
+      sourceUrl: res.sourceUrl ?? res.sources?.[0]?.url ?? '',
+      coverMediaId: filled.coverMediaId,
+      trendIds: links?.trends.map((t) => t.id) ?? [],
+      companyIds: links?.companies.map((c) => c.id) ?? [],
+      tickerIds: links?.tickers.map((t) => t.id) ?? [],
+      counters,
+    });
   };
 
   const runAuto = async () => {
@@ -796,29 +866,43 @@ export default function ContentMasterPage() {
     }
   };
 
-  const createDraft = async (seedCounters?: { likes: number; shares: number; views: number }) => {
+  const createDraft = async (overrides?: DraftOverrides) => {
     if (!active || creating) return;
+    // явные значения из автомата либо state формы (ручной режим)
+    const oType = overrides?.type ?? type;
+    const oTitle = overrides?.title ?? title;
     // валидация с понятной ошибкой вместо молча-серой кнопки
-    if (!type) { setError('Выберите тип контента — без него черновик не создать'); return; }
-    if (!title.trim()) { setError('Заголовок пуст — задайте его вручную или сгенерируйте'); return; }
+    if (!oType) { setError('Выберите тип контента — без него черновик не создать'); return; }
+    if (!oTitle.trim()) { setError('Заголовок пуст — задайте его вручную или сгенерируйте'); return; }
+    const oHtml = overrides?.contentHtml ?? contentHtml;
+    const oExcerpt = overrides?.excerpt ?? excerpt;
+    const oThesis = overrides?.thesis ?? thesis;
+    const oMeta = overrides?.metaDescription ?? metaDescription;
+    const oSourceUrl = overrides?.sourceUrl ?? sourceUrl;
+    const oCover = overrides ? overrides.coverMediaId ?? null : coverMediaId;
+    const oTrendIds = overrides?.trendIds ?? trends.map((t) => t.id);
+    const oCompanyIds = overrides?.companyIds ?? companies.map((c) => c.id);
+    const oTickerIds = overrides?.tickerIds ?? tickers.map((t) => t.id);
+    // в автомате slug считаем из явного заголовка — effectiveSlug в замыкании ещё старый
+    const oSlug = overrides ? slugify(oTitle).slice(0, 80) : effectiveSlug;
     // счётчики: явные значения из автомата либо из полей формы (Number('') || 0 — пустое = 0)
-    const seedLikes = seedCounters?.likes ?? (Number(likesBaseOffset) || 0);
-    const seedShares = seedCounters?.shares ?? (Number(sharesBaseOffset) || 0);
-    const seedViews = seedCounters?.views ?? (Number(viewsBaseOffset) || 0);
+    const seedLikes = overrides?.counters?.likes ?? (Number(likesBaseOffset) || 0);
+    const seedShares = overrides?.counters?.shares ?? (Number(sharesBaseOffset) || 0);
+    const seedViews = overrides?.counters?.views ?? (Number(viewsBaseOffset) || 0);
     setCreating(true);
     setError(null);
     try {
       // ТРЕНД — отдельная сущность (не статья): свои поля, без связей/счётчиков/доступа
-      if (type === 'trend') {
+      if (oType === 'trend') {
         const res = await api<{ trend: { id: number } }>('/trends', {
           method: 'POST',
           body: JSON.stringify({
-            slug: effectiveSlug,
-            name: title.trim(),
-            description: contentHtml || `<p>${active.summary ?? ''}</p>`,
+            slug: oSlug,
+            name: oTitle.trim(),
+            description: oHtml || `<p>${active.summary ?? ''}</p>`,
             status: 'active',
-            metaDescription: metaDescription.trim() || undefined,
-            coverMediaId: coverMediaId ?? undefined,
+            metaDescription: oMeta.trim() || undefined,
+            coverMediaId: oCover ?? undefined,
           }),
         });
         setCreated({ id: res.trend.id, label: 'Тренд создан ✓', link: `/trends/${res.trend.id}/edit` });
@@ -827,16 +911,16 @@ export default function ContentMasterPage() {
       const created_res = await api<{ article: { id: number } }>('/articles', {
         method: 'POST',
         body: JSON.stringify({
-          type,
-          slug: effectiveSlug,
-          title: title.trim(),
-          contentHtml: contentHtml || `<p>${active.summary ?? ''}</p>`, // тело могли править руками в панели
-          excerpt: excerpt.trim() || undefined,
-          thesis: thesis.trim() || undefined,
-          metaDescription: metaDescription.trim() || undefined,
-          coverMediaId: coverMediaId ?? undefined,
-          sourceUrl: sourceUrl.trim() || undefined,
-          videoUrl: type === 'video' && videoUrl.trim() ? videoUrl.trim() : undefined,
+          type: oType,
+          slug: oSlug,
+          title: oTitle.trim(),
+          contentHtml: oHtml || `<p>${active.summary ?? ''}</p>`, // тело могли править руками в панели
+          excerpt: oExcerpt.trim() || undefined,
+          thesis: oThesis.trim() || undefined,
+          metaDescription: oMeta.trim() || undefined,
+          coverMediaId: oCover ?? undefined,
+          sourceUrl: oSourceUrl.trim() || undefined,
+          videoUrl: oType === 'video' && videoUrl.trim() ? videoUrl.trim() : undefined,
           accessLevel,
           status: 'draft',
         }),
@@ -844,9 +928,9 @@ export default function ContentMasterPage() {
       await api(`/articles/${created_res.article.id}/relations`, {
         method: 'PUT',
         body: JSON.stringify({
-          trendIds: trends.map((t) => t.id),
-          companyIds: companies.map((c) => c.id),
-          tickerIds: tickers.map((t) => t.id),
+          trendIds: oTrendIds,
+          companyIds: oCompanyIds,
+          tickerIds: oTickerIds,
         }),
       });
       // счётчики-докрутки: POST их не принимает (как и в редакторе), досылаем одним PATCH-ом
@@ -868,7 +952,7 @@ export default function ContentMasterPage() {
           }),
         });
       }
-      setCreated({ id: created_res.article.id, label: 'Черновик создан ✓', link: `/articles/${type}/${effectiveSlug}/edit` });
+      setCreated({ id: created_res.article.id, label: 'Черновик создан ✓', link: `/articles/${oType}/${oSlug}/edit` });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка создания');
     } finally {
