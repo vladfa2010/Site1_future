@@ -726,6 +726,7 @@ export default function ContentMasterPage() {
     const claims = (fc.report ?? []).map((r) => r.claim).join('. ');
     const basis = [fc.summary, claims].filter(Boolean).join('\n').trim() || source.trim();
     if (basis.length < 30) return;
+    setAiBusy('detect'); // статус автомата: «определяю тип контента…»
     try {
       const res = await api<{ text: string; mock: boolean }>('/media/generate-text', {
         method: 'POST',
@@ -748,6 +749,7 @@ export default function ContentMasterPage() {
       const v = res.text.trim().toLowerCase().replace(/[^a-z]/g, '');
       if (TYPES.some((t) => t.value === v)) setAutoTypeSel(v);
     } catch { /* не определился — оставляем выбранный в меню тип */ }
+    finally { setAiBusy(null); }
   };
 
   /** Этапы после готового текста статьи: поля → связи → счётчики → черновик.
@@ -995,6 +997,26 @@ export default function ContentMasterPage() {
       setCreating(false);
     }
   };
+
+  // фактический статус автомата — конкретная операция + счётчик стрима, чтобы было видно движение
+  let autoStatusLine: string | null = null;
+  if (busy) {
+    const FIELD_STATUS: Record<string, string> = {
+      title: 'подбираю заголовок…',
+      excerpt: 'пишу лид…',
+      meta: 'составляю SEO-описание…',
+      thesis: 'формулирую инвест-тезис…',
+      prompt: 'придумываю промпт обложки…',
+      cover: 'рисую обложку (Kimi)…',
+    };
+    const streamed = streamText ? `… получено ${streamText.length.toLocaleString('ru-RU')} зн.` : '';
+    if (sugBusy) autoStatusLine = 'ищу связи в справочниках: компании, тренды, тикеры…';
+    else if (creating) autoStatusLine = 'создаю черновик: статья, связи, счётчики…';
+    else if (autoStage === 'factcheck') autoStatusLine = aiBusy === 'detect' ? 'определяю тип контента…' : `проверяю факты по интернету${streamed || ': ищу утверждения…'}`;
+    else if (autoStage === 'article') autoStatusLine = `модель пишет статью${streamed}`;
+    else if (autoStage === 'fields') autoStatusLine = (aiBusy && FIELD_STATUS[aiBusy]) || 'заполняю поля…';
+    else if (autoStage === 'draft') autoStatusLine = 'создаю черновик…';
+  }
 
   const fetchTrends = async (q: string): Promise<Opt[]> => {
     // ТЗ-13 ф.4.4: серверная фильтрация вместо выкачивания всех трендов
@@ -1250,7 +1272,7 @@ export default function ContentMasterPage() {
                 {i + 1}. {s.label}
               </span>
             ))}
-            {busy && autoStage && <span className="text-xs text-zinc-500">идёт…</span>}
+            {autoStatusLine && <span className="animate-pulse text-xs font-medium text-[#beff00]">{autoStatusLine}</span>}
           </div>
           {!busy && autoCheckpoint && (
             <div className="flex flex-wrap items-center gap-2">
