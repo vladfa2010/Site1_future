@@ -724,6 +724,10 @@ export default function ContentMasterPage() {
     }
     setAutoStage('fields');
     await fillAll();
+    // подстраховка обязательных полей: если AI-генерация сорвалась, meta не уходит пустым —
+    // берём лид рерайта, иначе первые 200 знаков текста (для тренда лид пуст → из тела)
+    const metaFallback = (res.excerpt ?? '').trim().slice(0, 200) || stripHtml(res.html ?? '').trim().slice(0, 200);
+    setMetaDescription((prev) => prev.trim() || metaFallback);
     // стартовые счётчики-сидеры — рандом из редакционных диапазонов (как руками в полях, только сразу)
     const counters = {
       likes: 1 + Math.floor(Math.random() * 5),    // 1–5
