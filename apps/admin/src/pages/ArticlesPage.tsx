@@ -9,9 +9,15 @@ const TYPE_LABELS: Record<string, string> = {
 };
 const STATUS_LABELS: Record<string, string> = { published: 'Опубликована', draft: 'Черновик', pending: 'На модерации' };
 
+interface RelGroup {
+  trends: { id: number; name: string }[];
+  companies: { id: number; name: string }[];
+  tickers: { id: number; symbol: string }[];
+}
 interface Row {
   id: number; type: string; slug: string; title: string;
   status: string; publishedAt: string | null;
+  relations?: RelGroup | null;
 }
 
 export default function ArticlesPage() {
@@ -32,7 +38,7 @@ export default function ArticlesPage() {
     setLoading(true);
     setError(null);
     try {
-      const qs = new URLSearchParams({ limit: '100' });
+      const qs = new URLSearchParams({ limit: '100', with: 'relations' });
       if (type) qs.set('type', type);
       if (status) qs.set('status', status);
       if (q) qs.set('q', q);
@@ -99,7 +105,22 @@ export default function ArticlesPage() {
             {rows.map((r) => (
               <tr key={r.id} className="border-b border-zinc-800 last:border-0">
                 <td className="td whitespace-nowrap text-zinc-500">{TYPE_LABELS[r.type] ?? r.type}</td>
-                <td className="td max-w-md truncate font-medium">{r.title}</td>
+                <td className="td max-w-md">
+                  <div className="truncate font-medium">{r.title}</div>
+                  {r.relations && (r.relations.trends.length + r.relations.companies.length + r.relations.tickers.length) > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {r.relations.trends.map((t) => (
+                        <span key={`t${t.id}`} className="rounded-full bg-[#beff00]/10 px-2 py-0.5 text-[11px] text-[#beff00]">{t.name}</span>
+                      ))}
+                      {r.relations.companies.map((c) => (
+                        <span key={`c${c.id}`} className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">{c.name}</span>
+                      ))}
+                      {r.relations.tickers.map((k) => (
+                        <span key={`k${k.id}`} className="rounded-full border border-zinc-700 px-2 py-0.5 font-mono text-[11px] text-zinc-400">{k.symbol}</span>
+                      ))}
+                    </div>
+                  )}
+                </td>
                 <td className="td">
                   <span className={`rounded-full px-2 py-0.5 text-xs ${r.status === 'published' ? 'bg-green-500/10 text-green-400' : 'bg-zinc-800 text-zinc-400'}`}>
                     {STATUS_LABELS[r.status] ?? r.status}

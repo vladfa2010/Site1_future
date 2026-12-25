@@ -4,7 +4,7 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
 import {
   db, articles, ARTICLE_TYPES, type ArticleType,
   companies, trends, articleCompanies, articleTrends, media,
@@ -169,7 +169,33 @@ articlesRouter.get('/', optionalAuth, async (req, res) => {  const type = req.qu
     .limit(limit)
     .offset((page - 1) * limit);
 
-  res.json({ articles: list, page, limit });
+  // ?with=relations (админка, список статей): тренды/компании/тикеры по странице —
+  // три batched-запроса через inArray, без N+1
+  let relByArticle: Record<number, { trends: { id: number; name: string }[]; companies: { id: number; name: string }[]; tickers: { id: number; symbol: string }[] }> | null = null;
+  if (isAdmin(req.user?.role) && req.query.with === 'relations' && list.length > 0) {
+    const ids = list.map((a) => a.id);
+    const [trendRows, companyRows, tickerRows] = await Promise.all([
+      db.select({ articleId: articleTrends.articleId, id: trends.id, name: trends.name })
+        .from(articleTrends).innerJoin(trends, eq(articleTrends.trendId, trends.id))
+        .where(inArray(articleTrends.articleId, ids)),
+      db.select({ articleId: articleCompanies.articleId, id: companies.id, name: companies.name })
+        .from(articleCompanies).innerJoin(companies, eq(articleCompanies.companyId, companies.id))
+        .where(inArray(articleCompanies.articleId, ids)),
+      db.select({ articleId: articleTickers.articleId, id: tickers.id, symbol: tickers.symbol })
+        .from(articleTickers).innerJoin(tickers, eq(articleTickers.tickerId, tickers.id))
+        .where(inArray(articleTickers.articleId, ids)),
+    ]);
+    relByArticle = {};
+    for (const r of trendRows) (relByArticle[r.articleId] ??= { trends: [], companies: [], tickers: [] }).trends.push({ id: r.id, name: r.name });
+    for (const r of companyRows) (relByArticle[r.articleId] ??= { trends: [], companies: [], tickers: [] }).companies.push({ id: r.id, name: r.name });
+    for (const r of tickerRows) (relByArticle[r.articleId] ??= { trends: [], companies: [], tickers: [] }).tickers.push({ id: r.id, symbol: r.symbol });
+  }
+
+  res.json({
+    articles: relByArticle ? list.map((a) => ({ ...a, relations: relByArticle![a.id] ?? null })) : list,
+    page,
+    limit,
+  });
 });
 
 // GET /api/articles/:type/:slug — публичный просмотр
