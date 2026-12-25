@@ -855,12 +855,12 @@ export default function ContentMasterPage() {
     setMetaDescription(finalMeta);
     setThesis(finalThesis);
     setContentHtml(res.html ?? '');
-    // стартовые счётчики-сидеры — рандом из редакционных диапазонов (как руками в полях, только сразу)
-    const counters = {
-      likes: 1 + Math.floor(Math.random() * 5),    // 1–5
-      shares: Math.floor(Math.random() * 6),       // 0–5
-      views: 15 + Math.floor(Math.random() * 61),  // 15–75
-    };
+    // стартовые счётчики-сидеры — рандом из редакционных диапазонов с гарантией
+    // соотношений: лайков больше репостов, просмотров больше лайков (иначе на карточке — дико)
+    const likes = 1 + Math.floor(Math.random() * 5);     // 1–5
+    const shares = Math.floor(Math.random() * likes);    // 0..likes-1 → лайков строго больше
+    const views = 15 + Math.floor(Math.random() * 61);   // 15–75 → строго больше лайков (≤5)
+    const counters = { likes, shares, views };
     setLikesBaseOffset(String(counters.likes));
     setSharesBaseOffset(String(counters.shares));
     setViewsBaseOffset(String(counters.views));
