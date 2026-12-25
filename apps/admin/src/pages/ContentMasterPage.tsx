@@ -762,6 +762,12 @@ export default function ContentMasterPage() {
     setType(autoTypeSel);
     // связи из каталога (теги ставятся сразу); unknown-компании не создаём — только по клику в чипсе
     const links = await extractEntities(res.html ?? source);
+    // найденные связи — сразу и в панель (отображение), и в createDraft (запрос, явными значениями)
+    if (links) {
+      setTrends(links.trends);
+      setCompanies(links.companies);
+      setTickers(links.tickers);
+    }
     setAutoStage('fields');
     // контекст генерации — СВЕЖИЙ, из результата рерайта: state компонента ещё не перерендерился,
     // читать его из замыкания нельзя (иначе генерация видит пустой текст — баг «заполните текст статьи»)
