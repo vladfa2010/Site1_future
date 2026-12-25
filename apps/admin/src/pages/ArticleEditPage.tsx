@@ -40,6 +40,20 @@ export default function ArticleEditPage() {
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
   const [genOpen, setGenOpen] = useState(false);
   const [genPrompt, setGenPrompt] = useState('');
+  const [promptCopied, setPromptCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Промпт обложки в буфер обмена — удобнее, чем выделять текст в textarea вручную. */
+  const copyGenPrompt = async () => {
+    if (!genPrompt.trim()) return;
+    try {
+      await navigator.clipboard.writeText(genPrompt.trim());
+      setPromptCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setPromptCopied(false), 1500);
+    } catch {
+      setGenError('Не удалось скопировать — выделите текст в поле вручную');
+    }
+  };
   const [genBusy, setGenBusy] = useState(false);
   const [excerptBusy, setExcerptBusy] = useState(false);
   const [thesisBusy, setThesisBusy] = useState(false);
@@ -825,7 +839,12 @@ export default function ArticleEditPage() {
               </button>
             </div>
             <textarea className="input font-mono" rows={5} value={genPrompt} onChange={(e) => setGenPrompt(e.target.value)} placeholder="Нажмите «✨ Из статьи» — DeepSeek напишет фотореалистичный промпт. При ошибке Kimi промпт останется здесь для копирования." />
-            {genError && <p className="text-sm text-red-400">{genError}</p>}
+            <div className="flex items-center gap-2">
+              <button type="button" className="btn-secondary px-2 py-0.5 text-xs" disabled={!genPrompt.trim()} onClick={() => void copyGenPrompt()} title="Скопировать промпт в буфер обмена">
+                {promptCopied ? 'Скопировано ✓' : '📋 Копировать промпт'}
+              </button>
+              {genError && <p className="text-sm text-red-400">{genError}</p>}
+            </div>
             <button type="button" className="btn" onClick={() => void generateCover()} disabled={genBusy || genPrompt.length < 10}>
               {genBusy ? 'Генерируем…' : 'Сгенерировать (этап 2 — Kimi)'}
             </button>

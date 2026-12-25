@@ -307,6 +307,20 @@ export default function ContentMasterPage() {
   const [coverMediaId, setCoverMediaId] = useState<number | null>(null); // уйдёт в POST при создании
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
   const [genPrompt, setGenPrompt] = useState('');
+  const [promptCopied, setPromptCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Промпт обложки в буфер обмена — удобнее, чем выделять текст в textarea вручную. */
+  const copyGenPrompt = async () => {
+    if (!genPrompt.trim()) return;
+    try {
+      await navigator.clipboard.writeText(genPrompt.trim());
+      setPromptCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setPromptCopied(false), 1500);
+    } catch {
+      setError('Не удалось скопировать — выделите текст в поле вручную');
+    }
+  };
   const [coverMock, setCoverMock] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false); // выбор обложки из медиатеки
   const [coverUploadBusy, setCoverUploadBusy] = useState(false); // ТЗ-17: загрузка обложки с диска
@@ -1521,6 +1535,9 @@ export default function ContentMasterPage() {
                   <span className="flex flex-wrap gap-2">
                     <button type="button" className="btn-secondary" disabled={aiBusy === 'prompt'} onClick={() => void genCoverPrompt()}>
                       {aiBusy === 'prompt' ? '…' : '✨ Промпт из текста'}
+                    </button>
+                    <button type="button" className="btn-secondary" disabled={!genPrompt.trim()} onClick={() => void copyGenPrompt()} title="Скопировать промпт в буфер обмена">
+                      {promptCopied ? 'Скопировано ✓' : '📋 Копировать'}
                     </button>
                     <button type="button" className="btn" disabled={aiBusy === 'cover' || genPrompt.trim().length < 10} onClick={() => void genCover()}>
                       {aiBusy === 'cover' ? 'Рисуем…' : 'Сгенерировать (Kimi)'}
