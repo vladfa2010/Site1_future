@@ -242,6 +242,10 @@ export default function ContentMasterPage() {
   const [autoStage, setAutoStage] = useState<AutoStage | null>(null);
   const [autoTypeSel, setAutoTypeSel] = useState<string>('novost');
   const [autoExcluded, setAutoExcluded] = useState<FactItem[]>([]); // спорные утверждения — исключены автоматически, показываем для сведения
+  // контрольные точки для возобновления после сбоя (network error): последний пройденный шаг и его результат
+  const [autoCheckpoint, setAutoCheckpoint] = useState<'factcheck' | 'article' | null>(null);
+  const [autoArticle, setAutoArticle] = useState<RewriteResult | null>(null);
+  const [autoLinks, setAutoLinks] = useState<{ trends: Opt[]; companies: Opt[]; tickers: Opt[] } | null>(null);
   const [autoHelpOpen, setAutoHelpOpen] = useState(false); // «?» — пояснение к автомату
 
   // сессии (ТЗ-13)
@@ -746,29 +750,22 @@ export default function ContentMasterPage() {
     } catch { /* не определился — оставляем выбранный в меню тип */ }
   };
 
-  /** Ход «напиши статью» + связи + «заполнить всё» + создание черновика.
-   *  excludedClaims — спорные утверждения, передаются явно (state ещё не перерендерился). */
-  const writeArticleAuto = async (excludedClaims: string[]) => {
-    setAutoStage('article');
-    const typeLabel = TYPE_LABEL[autoTypeSel] ?? autoTypeSel;
-    // исключённые спорные утверждения — прямой запрет их упоминания
-    const exclusions = excludedClaims.length
-      ? `\n\nНЕПОДТВЕРЖДЁННЫЕ УТВЕРЖДЕНИЯ — исключи их из статьи полностью, не упоминай даже критически:\n${excludedClaims.map((c, i) => `${i + 1}) ${c}`).join('\n')}`
-      : '';
-    const instr = `Напиши готовую статью для раздела «${typeLabel}» на основе исходного текста. Учти результаты проверки фактов из предыдущего шага: подтверждённое оставляй, спорное переписывай осторожно или опускай. Добавь контекст, почему это важно для инвесторов, и ссылки на источники.${exclusions}`;
-    setMessages((m) => [...m, { role: 'user', instruction: instr }]);
-    const res = await runTurn(instr, 'rewrite', true);
-    applyResult(res);
+  /** Этапы после готового текста статьи: поля → связи → счётчики → черновик.
+   *  Отдельной функцией — при сбое (network error) пайплайн возобновляется с этого шага,
+   *  статья не переписывается заново. */
+  const runFieldsAndDraft = async (
+    res: RewriteResult,
+    links: { trends: Opt[]; companies: Opt[]; tickers: Opt[] } | null,
+  ) => {
+    setAutoStage('fields');
+    applyResult(res); // в поля панели — для отображения
     setType(autoTypeSel);
-    // связи из каталога (теги ставятся сразу); unknown-компании не создаём — только по клику в чипсе
-    const links = await extractEntities(res.html ?? source);
     // найденные связи — сразу и в панель (отображение), и в createDraft (запрос, явными значениями)
     if (links) {
       setTrends(links.trends);
       setCompanies(links.companies);
       setTickers(links.tickers);
     }
-    setAutoStage('fields');
     // контекст генерации — СВЕЖИЙ, из результата рерайта: state компонента ещё не перерендерился,
     // читать его из замыкания нельзя (иначе генерация видит пустой текст — баг «заполните текст статьи»)
     const ctx: FillCtx = {
@@ -815,6 +812,47 @@ export default function ContentMasterPage() {
       tickerIds: links?.tickers.map((t) => t.id) ?? [],
       counters,
     });
+    setAutoCheckpoint(null); // пайплайн дошёл до конца — точки возобновления не нужны
+  };
+
+  /** Ход «напиши статью» + дальше по пайплайну.
+   *  excludedClaims — спорные утверждения, передаются явно (state ещё не перерендерился). */
+  const writeArticleAuto = async (excludedClaims: string[]) => {
+    setAutoStage('article');
+    const typeLabel = TYPE_LABEL[autoTypeSel] ?? autoTypeSel;
+    // исключённые спорные утверждения — прямой запрет их упоминания
+    const exclusions = excludedClaims.length
+      ? `\n\nНЕПОДТВЕРЖДЁННЫЕ УТВЕРЖДЕНИЯ — исключи их из статьи полностью, не упоминай даже критически:\n${excludedClaims.map((c, i) => `${i + 1}) ${c}`).join('\n')}`
+      : '';
+    const instr = `Напиши готовую статью для раздела «${typeLabel}» на основе исходного текста. Учти результаты проверки фактов из предыдущего шага: подтверждённое оставляй, спорное переписывай осторожно или опускай. Добавь контекст, почему это важно для инвесторов, и ссылки на источники.${exclusions}`;
+    setMessages((m) => [...m, { role: 'user', instruction: instr }]);
+    const res = await runTurn(instr, 'rewrite', true);
+    setAutoArticle(res); // контрольная точка: статья готова
+    setAutoCheckpoint('article');
+    // связи из каталога (теги ставятся сразу); unknown-компании не создаём — только по клику в чипсе
+    const links = await extractEntities(res.html ?? source);
+    setAutoLinks(links);
+    await runFieldsAndDraft(res, links);
+  };
+
+  /** Возобновление после сбоя (network error и т.п.) — с последнего успешно пройденного шага. */
+  const resumeAutoFromCheckpoint = async () => {
+    if (busy || !autoCheckpoint) return;
+    setError(null);
+    setBusy(true);
+    try {
+      if (autoCheckpoint === 'article' && autoArticle) {
+        await runFieldsAndDraft(autoArticle, autoLinks);
+      } else {
+        await writeArticleAuto(autoExcluded.map((d) => d.claim));
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Ошибка автомата');
+    } finally {
+      setBusy(false);
+      setStreamText('');
+      setAutoStage(null);
+    }
   };
 
   const runAuto = async () => {
@@ -827,6 +865,9 @@ export default function ContentMasterPage() {
     setAiNotice(null);
     setCreated(null);
     setAutoExcluded([]); // список исключений — свой для каждого прогона
+    setAutoCheckpoint(null); // и контрольные точки возобновления тоже
+    setAutoArticle(null);
+    setAutoLinks(null);
     setStreamText('');
     setBusy(true);
     setAutoStage('factcheck');
@@ -838,12 +879,14 @@ export default function ContentMasterPage() {
         setError('Автомат остановлен: нет ключа LLM (mock-режим) — настройте провайдера в настройках');
         return;
       }
+      setAutoCheckpoint('factcheck'); // контрольная точка: фактчек готов (сессия сохранена на сервере)
       await detectType(fc);
       const report = fc.report ?? [];
       const disputed = report.filter((r) => r.status === 'disputed');
       // все факты спорные — материал без достоверной основы, писать не о чем: полный стоп
       if (report.length > 0 && disputed.length === report.length) {
         setAutoExcluded(disputed);
+        setAutoCheckpoint(null); // возобновлять нечего — стоп осознанный, а не сбой
         setError(`Автомат остановлен: все проверяемые факты (${report.length}) оказались спорными — материал без достоверной основы. Исключённые утверждения показаны ниже.`);
         return;
       }
@@ -1163,6 +1206,7 @@ export default function ContentMasterPage() {
               <li><strong className="text-zinc-300">Селект типа</strong> — тип по умолчанию. После фактчека модель определяет тип сама и подставляет его; до старта и на паузе его можно изменить.</li>
               <li><strong className="text-zinc-300">Всё выполняется в браузере:</strong> закрытие вкладки останавливает процесс. Уже сделанные шаги сохраняются в сессии — можно продолжить вручную.</li>
               <li><strong className="text-zinc-300">Без ключа LLM</strong> автомат остановится с сообщением (mock-режим) — настройте провайдера в «Настройки Kimi».</li>
+              <li><strong className="text-zinc-300">При обрыве связи</strong> (network error) процесс остановится — появится кнопка «возобновить с последнего шага»: статья не перепишется заново, продолжится с заполнения полей или с шага «статья».</li>
               <li>Дорого по времени? Основные паузы — поиск в интернете и генерация обложки.</li>
             </ul>
           </div>
@@ -1197,7 +1241,7 @@ export default function ContentMasterPage() {
       </div>
 
       {/* Прогресс автомата / пауза на спорных фактах */}
-      {(autoStage || autoExcluded.length > 0) && (
+      {(autoStage || autoExcluded.length > 0 || autoCheckpoint) && (
         <div className="card space-y-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <span className="font-semibold text-[#beff00]">⚡ Автомат</span>
@@ -1208,6 +1252,16 @@ export default function ContentMasterPage() {
             ))}
             {busy && autoStage && <span className="text-xs text-zinc-500">идёт…</span>}
           </div>
+          {!busy && autoCheckpoint && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-zinc-500">
+                Процесс прервался (сбой сети?) — можно продолжить с последнего шага, не начиная сначала:
+              </span>
+              <button type="button" className="btn-secondary" onClick={() => void resumeAutoFromCheckpoint()}>
+                ▶ возобновить с «{autoCheckpoint === 'article' ? 'заполнение полей' : 'статья'}»
+              </button>
+            </div>
+          )}
           {autoExcluded.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-xs text-amber-400">
