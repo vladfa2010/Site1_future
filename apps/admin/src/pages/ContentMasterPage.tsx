@@ -209,6 +209,20 @@ export default function ContentMasterPage() {
   const [search, setSearch] = useState(false);
   const [streamText, setStreamText] = useState(''); // живой текст стрима (ТЗ-13)
 
+  // «⚡ Автомат»: фактчек → статья → поля → черновик одной кнопкой.
+  // Пауза при спорных фактах — продолжение только по решению автора.
+  type AutoStage = 'factcheck' | 'article' | 'fields' | 'draft';
+  const AUTO_STAGES: { key: AutoStage; label: string }[] = [
+    { key: 'factcheck', label: 'проверка фактов' },
+    { key: 'article', label: 'статья' },
+    { key: 'fields', label: 'заполнение полей' },
+    { key: 'draft', label: 'черновик' },
+  ];
+  const [autoStage, setAutoStage] = useState<AutoStage | null>(null);
+  const [autoTypeSel, setAutoTypeSel] = useState<string>('novost');
+  const [autoPaused, setAutoPaused] = useState<FactItem[] | null>(null);
+  const [autoHelpOpen, setAutoHelpOpen] = useState(false); // «?» — пояснение к автомату
+
   // сессии (ТЗ-13)
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
@@ -218,7 +232,7 @@ export default function ContentMasterPage() {
   const [type, setType] = useState<string>('');
   const [contentHtml, setContentHtml] = useState(''); // тело черновика — редактируется прямо здесь
   // предложенные AI связи (автоизвлечение после ответа)
-  const [suggested, setSuggested] = useState<{ trends: Opt[]; companies: Opt[]; unknown: string[]; mock: boolean } | null>(null);
+  const [suggested, setSuggested] = useState<{ trends: Opt[]; companies: Opt[]; tickers: Opt[]; unknown: string[]; mock: boolean } | null>(null);
   const [sugBusy, setSugBusy] = useState(false);
   const [title, setTitle] = useState('');
   const [slug, setSlug] = useState('');
@@ -300,7 +314,6 @@ export default function ContentMasterPage() {
     setTitle(res.title ?? '');
     setExcerpt(res.excerpt ?? '');
     setContentHtml(res.html ?? (res.summary ? `<p>${res.summary}</p>` : '')); // фактчек без html — итог в тело
-    void extractEntities(res.html ?? source); // связи предлагаем автоматически
     setSlugTouched(false);
     setSlug('');
     // источник в черновик: сначала sourceUrl результата, иначе первый найденный (ТЗ-13 ф.4.2)
@@ -308,23 +321,27 @@ export default function ContentMasterPage() {
     setCreated(null);
   };
 
-  const extractEntities = async (text: string) => {
-    if (text.trim().length < 50) { setSuggested(null); return; }
+  const extractEntities = async (text: string): Promise<{ trends: Opt[]; companies: Opt[]; tickers: Opt[] } | null> => {
+    if (text.trim().length < 50) { setSuggested(null); return null; }
     setSugBusy(true);
     try {
-      const r = await api<{ trends: { id: number; name: string }[]; companies: { id: number; name: string }[]; unknown: string[]; mock: boolean }>(
+      const r = await api<{ trends: { id: number; name: string }[]; companies: { id: number; name: string }[]; tickers: { id: number; symbol: string }[]; unknown: string[]; mock: boolean }>(
         '/admin/content-master/extract',
         { method: 'POST', body: JSON.stringify({ text: text.slice(0, 20_000) }) },
       );
-      // сервер отдаёт name, чипсы/теги живут на label — маппим здесь
-      setSuggested({
+      // сервер отдаёт name/symbol, чипсы/теги живут на label — маппим здесь
+      const mapped = {
         trends: r.trends.map((t) => ({ id: t.id, label: t.name })),
         companies: r.companies.map((c) => ({ id: c.id, label: c.name })),
+        tickers: r.tickers.map((t) => ({ id: t.id, label: t.symbol })),
         unknown: r.unknown,
         mock: r.mock,
-      });
+      };
+      setSuggested(mapped);
+      return { trends: mapped.trends, companies: mapped.companies, tickers: mapped.tickers };
     } catch {
       setSuggested(null); // извлечение — удобство, не критично: молча пропускаем
+      return null;
     } finally {
       setSugBusy(false);
     }
@@ -607,6 +624,27 @@ export default function ContentMasterPage() {
     }
   };
 
+  /** Один ход к модели: стрим, запись ответа в чат и сессию. Общая часть send() и автомата. */
+  const runTurn = async (instr: string, turnMode: 'rewrite' | 'factcheck', turnSearch: boolean): Promise<RewriteResult> => {
+    const res = await streamRewrite(
+      {
+        source: source.trim(),
+        instruction: instr,
+        mode: turnMode,
+        search: turnSearch,
+        ...(sessionId ? { sessionId } : {}),
+      },
+      (t) => setStreamText((prev) => prev + t),
+    );
+    setMessages((m) => [...m, { role: 'assistant', instruction: instr, result: res }]);
+    setSessionId(res.sessionId ?? sessionId);
+    // фактчек получен → следующий ход почти всегда «напиши статью»: переключаем режим,
+    // иначе модель продолжит отвечать списком утверждений вместо текста
+    if (turnMode === 'factcheck') setMode('rewrite');
+    void refreshSessions();
+    return res;
+  };
+
   const send = async () => {
     if (!instruction.trim() || busy) return;
     // без текста/ссылки работаем только в исследовательском режиме (поиск включён)
@@ -620,28 +658,122 @@ export default function ContentMasterPage() {
     const userMsg: ChatMsg = { role: 'user', instruction: instruction.trim() };
     setMessages((m) => [...m, userMsg]);
     try {
-      const res = await streamRewrite(
-        {
-          source: source.trim(),
-          instruction: instruction.trim(),
-          mode,
-          search,
-          ...(sessionId ? { sessionId } : {}),
-        },
-        (t) => setStreamText((prev) => prev + t),
-      );
-      setMessages((m) => [...m, { role: 'assistant', instruction: instruction.trim(), result: res }]);
-      setSessionId(res.sessionId ?? sessionId);
+      const res = await runTurn(instruction.trim(), mode, search);
       applyResult(res);
-      // фактчек получен → следующий ход почти всегда «напиши статью»: переключаем режим,
-      // иначе модель продолжит отвечать списком утверждений вместо текста
-      if (mode === 'factcheck') setMode('rewrite');
-      void refreshSessions();
+      void extractEntities(res.html ?? source); // связи предлагаем автоматически
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка');
     } finally {
       setBusy(false);
       setStreamText('');
+    }
+  };
+
+  // ---------- «⚡ Автомат»: фактчек → статья → поля → черновик ----------
+
+  /** Тип контента определяет LLM по итогам фактчека; не распознала — остаётся выбранный в меню.
+   *  Админ может поменять тип на паузе (панель спорных фактов) или до старта — селект в меню. */
+  const detectType = async (fc: RewriteResult): Promise<void> => {
+    const claims = (fc.report ?? []).map((r) => r.claim).join('. ');
+    const basis = [fc.summary, claims].filter(Boolean).join('\n').trim() || source.trim();
+    if (basis.length < 30) return;
+    try {
+      const res = await api<{ text: string; mock: boolean }>('/media/generate-text', {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt: [
+            'Определи тип контента материала инвестиционного медиа. Доступные типы:',
+            'novost — новость (событие дня, отчёт, запуск, сделка)',
+            'sobytie — событие (мероприятие, конференция, встреча)',
+            'ideya — инвестиционная идея (конкретная рекомендация, во что вложиться)',
+            'analitika — аналитика (разбор рынка, тенденций, прогноз)',
+            'interesnoe — интересный разбор (научно-популярный, объясняющий)',
+            'video — видео (материал о ролике, подкасте, стриме)',
+            'trend — тренд (долгосрочное направление, а не разовое событие)',
+            'Ответь ОДНИМ словом — значением типа из списка, без пояснений и пунктуации.',
+            `МАТЕРИАЛ:\n${basis.slice(0, 4000)}`,
+          ].join('\n'),
+          maxChars: 20,
+        }),
+      });
+      const v = res.text.trim().toLowerCase().replace(/[^a-z]/g, '');
+      if (TYPES.some((t) => t.value === v)) setAutoTypeSel(v);
+    } catch { /* не определился — оставляем выбранный в меню тип */ }
+  };
+
+  /** Ход «напиши статью» + связи + «заполнить всё» + создание черновика. */
+  const writeArticleAuto = async () => {
+    setAutoStage('article');
+    const typeLabel = TYPE_LABEL[autoTypeSel] ?? autoTypeSel;
+    const instr = `Напиши готовую статью для раздела «${typeLabel}» на основе исходного текста. Учти результаты проверки фактов из предыдущего шага: подтверждённое оставляй, спорное переписывай осторожно или опускай. Добавь контекст, почему это важно для инвесторов, и ссылки на источники.`;
+    setMessages((m) => [...m, { role: 'user', instruction: instr }]);
+    const res = await runTurn(instr, 'rewrite', true);
+    applyResult(res);
+    setType(autoTypeSel);
+    // связи из каталога принимаем автоматически (теги ставятся сразу); unknown-компании не создаём — только по клику в чипсе
+    const links = await extractEntities(res.html ?? source);
+    if (links) {
+      setTrends(links.trends);
+      setCompanies(links.companies);
+      setTickers(links.tickers);
+    }
+    setAutoStage('fields');
+    await fillAll();
+    setAutoStage('draft');
+    await createDraft();
+  };
+
+  const runAuto = async () => {
+    if (busy || autoStage) return;
+    if (!source.trim()) {
+      setError('Вставьте текст или ссылку — автомат без источника не работает');
+      return;
+    }
+    setError(null);
+    setAiNotice(null);
+    setCreated(null);
+    setAutoPaused(null);
+    setStreamText('');
+    setBusy(true);
+    setAutoStage('factcheck');
+    try {
+      const fcInstr = 'Проверь факты в тексте: выдели проверяемые утверждения, оцени каждое и укажи источники';
+      setMessages((m) => [...m, { role: 'user', instruction: fcInstr }]);
+      const fc = await runTurn(fcInstr, 'factcheck', true);
+      if (fc.mock) {
+        setError('Автомат остановлен: нет ключа LLM (mock-режим) — настройте провайдера в настройках');
+        return;
+      }
+      await detectType(fc);
+      const disputed = (fc.report ?? []).filter((r) => r.status === 'disputed');
+      if (disputed.length > 0) {
+        // пауза по решению пользователя (спорные факты): продолжение — resumeAuto()
+        setAutoStage(null);
+        setAutoPaused(disputed);
+        return;
+      }
+      await writeArticleAuto();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Ошибка автомата');
+    } finally {
+      setBusy(false);
+      setStreamText('');
+      setAutoStage(null);
+    }
+  };
+
+  /** Продолжение автомата после паузы на спорных фактах. */
+  const resumeAuto = async () => {
+    setAutoPaused(null);
+    setBusy(true);
+    try {
+      await writeArticleAuto();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Ошибка автомата');
+    } finally {
+      setBusy(false);
+      setStreamText('');
+      setAutoStage(null);
     }
   };
 
@@ -889,7 +1021,52 @@ export default function ContentMasterPage() {
           <button type="button" className="rounded-full border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:border-[#beff00]/50" onClick={() => { setMode('rewrite'); setSearch(false); setInstruction('Перепиши как новость для инвесторов: сохрани факты, добавь контекст, почему это важно для рынка'); }}>
             ✏️ Новость для инвесторов
           </button>
+          <span className="ml-auto flex items-center gap-2">
+            <select
+              className="input w-36"
+              value={autoTypeSel}
+              onChange={(e) => setAutoTypeSel(e.target.value)}
+              title="Тип контента для автомата"
+            >
+              {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </select>
+            <button
+              type="button"
+              className="rounded-full border border-[#beff00]/50 px-3 py-1 text-xs font-semibold text-[#beff00] hover:bg-[#beff00]/10 disabled:opacity-40"
+              onClick={() => void runAuto()}
+              disabled={busy || autoStage !== null || !source.trim()}
+              title="Один клик: проверка фактов → статья → заполнение полей → черновик. При спорных фактах — пауза для вашего решения"
+            >
+              ⚡ Автомат
+            </button>
+            <button
+              type="button"
+              className={`flex h-6 w-6 items-center justify-center rounded-full border text-xs ${autoHelpOpen ? 'border-[#beff00] bg-[#beff00]/10 text-[#beff00]' : 'border-zinc-700 text-zinc-400 hover:border-[#beff00]/50 hover:text-[#beff00]'}`}
+              onClick={() => setAutoHelpOpen((v) => !v)}
+              title="Что делает «Автомат»"
+            >
+              ?
+            </button>
+          </span>
         </div>
+        {autoHelpOpen && (
+          <div className="mt-3 space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 text-sm leading-relaxed text-zinc-300">
+            <p className="font-semibold text-zinc-100">⚡ Автомат — производство черновика из новости в один клик</p>
+            <ol className="list-decimal space-y-1.5 pl-5">
+              <li><strong className="text-zinc-200">Проверка фактов.</strong> Модель выделяет проверяемые утверждения (числа, даты, имена) и сверяет их с интернетом. Результат и источники видны в чате.</li>
+              <li><strong className="text-zinc-200">Пауза при спорных фактах.</strong> Если что-то не подтвердилось — процесс останавливается, спорные утверждения показываются списком. Вы решаете: продолжить или отменить. Там же можно поменять тип контента.</li>
+              <li><strong className="text-zinc-200">Статья.</strong> Модель пишет текст с учётом проверки: подтверждённое остаётся, спорное переписывается осторожно или опускается. Добавляется контекст, почему это важно для инвесторов, и ссылки на источники.</li>
+              <li><strong className="text-zinc-200">Заполнение полей.</strong> Автоматически: заголовок, лид, SEO-описание, тезис (для идей), промпт и генерация обложки, а также связи — компании, тренды и тикеры из справочников.</li>
+              <li><strong className="text-zinc-200">Черновик.</strong> Создаётся статья со статусом «черновик» — открывается в редакторе, публикация только вручную.</li>
+            </ol>
+            <ul className="list-disc space-y-1 border-t border-zinc-800 pt-2 pl-5 text-xs text-zinc-400">
+              <li><strong className="text-zinc-300">Селект типа</strong> — тип по умолчанию. После фактчека модель определяет тип сама и подставляет его; до старта и на паузе его можно изменить.</li>
+              <li><strong className="text-zinc-300">Всё выполняется в браузере:</strong> закрытие вкладки останавливает процесс. Уже сделанные шаги сохраняются в сессии — можно продолжить вручную.</li>
+              <li><strong className="text-zinc-300">Без ключа LLM</strong> автомат остановится с сообщением (mock-режим) — настройте провайдера в «Настройки Kimi».</li>
+              <li>Дорого по времени? Основные паузы — поиск в интернете и генерация обложки.</li>
+            </ul>
+          </div>
+        )}
         <div>
           <label className="label">Что сделать</label>
           <textarea
@@ -918,6 +1095,51 @@ export default function ContentMasterPage() {
           {sessionId && <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">сессия #{sessionId}</span>}
         </div>
       </div>
+
+      {/* Прогресс автомата / пауза на спорных фактах */}
+      {(autoStage || autoPaused) && (
+        <div className="card space-y-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <span className="font-semibold text-[#beff00]">⚡ Автомат</span>
+            {AUTO_STAGES.map((s, i) => (
+              <span key={s.key} className={autoStage === s.key ? 'font-semibold text-[#beff00]' : 'text-zinc-500'}>
+                {i + 1}. {s.label}
+              </span>
+            ))}
+            {busy && autoStage && <span className="text-xs text-zinc-500">идёт…</span>}
+          </div>
+          {autoPaused && (
+            <div className="space-y-2">
+              <p className="text-sm text-amber-400">
+                Фактчек нашёл {autoPaused.length === 1 ? 'спорное утверждение' : 'спорные утверждения'} — автомат на паузе. Проверьте и решите, продолжать ли:
+              </p>
+              <ul className="space-y-1.5">
+                {autoPaused.map((c, i) => (
+                  <li key={i} className="rounded bg-red-500/10 px-3 py-2 text-sm text-zinc-300">
+                    <span className="mr-2 rounded bg-red-500/20 px-1.5 py-0.5 text-xs text-red-400">✗ спорно</span>
+                    {c.claim}
+                    {c.comment && <span className="ml-2 text-xs text-zinc-500">— {c.comment}</span>}
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-zinc-500">Тип контента (определён автоматически — можно изменить):</span>
+                <select
+                  className="input w-44"
+                  value={autoTypeSel}
+                  onChange={(e) => setAutoTypeSel(e.target.value)}
+                >
+                  {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                </select>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn" onClick={() => void resumeAuto()}>Продолжить — писать статью</button>
+                <button type="button" className="btn-secondary" onClick={() => setAutoPaused(null)}>Отменить автомат</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Параметры черновика */}
       {active && (
@@ -1153,6 +1375,16 @@ export default function ContentMasterPage() {
                           </button>
                         );
                       })}
+                      {suggested.tickers.map((tk) => {
+                        const on = tickers.some((x) => x.id === tk.id);
+                        return (
+                          <button key={`k${tk.id}`} type="button"
+                            onClick={() => setTickers(on ? tickers.filter((x) => x.id !== tk.id) : [...tickers, tk])}
+                            className={`rounded-full px-2.5 py-1 font-mono text-xs ${on ? 'bg-[#beff00] font-semibold text-black' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
+                            {tk.label}
+                          </button>
+                        );
+                      })}
                       {suggested.unknown.map((u) => (
                         <button key={`u${u}`} type="button" onClick={() => void createUnknownCompany(u)}
                           className="rounded-full border border-dashed border-[#beff00]/50 px-2.5 py-1 text-xs text-[#beff00] hover:bg-[#beff00]/10"
@@ -1161,7 +1393,7 @@ export default function ContentMasterPage() {
                         </button>
                       ))}
                       {suggested.mock && <span className="self-center text-xs text-amber-400">(mock — без ключа LLM)</span>}
-                      {suggested.trends.length + suggested.companies.length + suggested.unknown.length === 0 && (
+                      {suggested.trends.length + suggested.companies.length + suggested.tickers.length + suggested.unknown.length === 0 && (
                         <span className="text-xs text-zinc-600">сущности не найдены</span>
                       )}
                     </div>

@@ -19,7 +19,7 @@ import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns/promises';
 import { eq, desc, sql } from 'drizzle-orm';
-import { db, cmSessions, cmMessages, companies, trends } from '@newinvest/db';
+import { db, cmSessions, cmMessages, companies, trends, tickers } from '@newinvest/db';
 import { authRequired, requireRole } from '../middleware/auth.js';
 import { getKimiSettings, DEEPSEEK_BASE_URL } from '../services/kimiSettings.js';
 
@@ -818,8 +818,8 @@ contentMasterRouter.post(
 // ---------- Извлечение связей из текста (ТЗ: чипсы-предложки в черновике) ----------
 
 const EXTRACT_SYSTEM = `Ты аналитик инвестиционного медиа. По тексту статьи определяешь связанные сущности из КАТАЛОГА и компании вне каталога.
-Отвечаешь СТРОГО одним JSON-объектом: {"companyIds": [числа], "trendIds": [числа], "unknown": ["названия компаний вне каталога"]}.
-Правила: бери ТОЛЬКО id из каталога ниже; упоминание может быть косвенным (основатель, продукт, тикер); "unknown" — компании, которых нет в каталоге, но они существенны для текста (не более 3, короткие официальные названия). Ничего не выдумывай.`;
+Отвечаешь СТРОГО одним JSON-объектом: {"companyIds": [числа], "trendIds": [числа], "tickerIds": [числа], "unknown": ["названия компаний вне каталога"]}.
+Правила: бери ТОЛЬКО id из каталога ниже; упоминание может быть косвенным (основатель, продукт, тикер); тикер — только если в тексте явно назван торговый символ (AAPL, SBER, BTC); "unknown" — компании, которых нет в каталоге, но они существенны для текста (не более 3, короткие официальные названия). Ничего не выдумывай.`;
 
 contentMasterRouter.post(
   '/extract',
@@ -831,9 +831,10 @@ contentMasterRouter.post(
       res.status(400).json({ error: 'validation', details: parsed.error.flatten() });
       return;
     }
-    const [companyRows, trendRows] = await Promise.all([
+    const [companyRows, trendRows, tickerRows] = await Promise.all([
       db.select({ id: companies.id, name: companies.name }).from(companies).orderBy(companies.name).limit(300),
       db.select({ id: trends.id, name: trends.name }).from(trends).orderBy(trends.name).limit(100),
+      db.select({ id: tickers.id, symbol: tickers.symbol }).from(tickers).orderBy(tickers.symbol).limit(300),
     ]);
     const s = await getKimiSettings();
     const key = s.provider === 'deepseek' ? s.deepseekApiKey : s.apiKey;
@@ -844,6 +845,7 @@ contentMasterRouter.post(
       res.json({
         companies: companyRows.filter((c) => low.includes(c.name.toLowerCase())).slice(0, 8),
         trends: trendRows.filter((t) => low.includes(t.name.toLowerCase())).slice(0, 5),
+        tickers: tickerRows.filter((t) => low.includes(t.symbol.toLowerCase())).slice(0, 5),
         unknown: [],
         mock: true,
       });
@@ -855,6 +857,8 @@ contentMasterRouter.post(
       ...companyRows.map((c) => `${c.id} — ${c.name}`),
       'КАТАЛОГ ТРЕНДОВ (id — название):',
       ...trendRows.map((t) => `${t.id} — ${t.name}`),
+      'КАТАЛОГ ТИКЕРОВ (id — символ):',
+      ...tickerRows.map((t) => `${t.id} — ${t.symbol}`),
     ].join('\n');
     const { content: raw } = await rewriteWithLlm(
       s.provider === 'deepseek' ? DEEPSEEK_BASE_URL : s.baseUrl,
@@ -869,13 +873,15 @@ contentMasterRouter.post(
       res.status(502).json({ error: 'extract failed', message: 'Модель не вернула JSON' });
       return;
     }
-    const d = JSON.parse(json) as { companyIds?: unknown; trendIds?: unknown; unknown?: unknown };
+    const d = JSON.parse(json) as { companyIds?: unknown; trendIds?: unknown; tickerIds?: unknown; unknown?: unknown };
     const companyIds = new Set(Array.isArray(d.companyIds) ? d.companyIds.filter((x): x is number => Number.isInteger(x)) : []);
     const trendIds = new Set(Array.isArray(d.trendIds) ? d.trendIds.filter((x): x is number => Number.isInteger(x)) : []);
+    const tickerIds = new Set(Array.isArray(d.tickerIds) ? d.tickerIds.filter((x): x is number => Number.isInteger(x)) : []);
     const unknown = (Array.isArray(d.unknown) ? d.unknown : []).map(String).filter(Boolean).slice(0, 3);
     res.json({
       companies: companyRows.filter((c) => companyIds.has(c.id)),
       trends: trendRows.filter((t) => trendIds.has(t.id)),
+      tickers: tickerRows.filter((t) => tickerIds.has(t.id)),
       unknown,
       mock: false,
     });
